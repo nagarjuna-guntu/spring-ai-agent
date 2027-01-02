@@ -19,9 +19,14 @@ import org.springframework.ai.session.SessionService;
 import org.springframework.ai.session.compaction.TurnCountTrigger;
 import org.springframework.ai.session.compaction.WindowCompactionStrategy;
 import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.boot.ansi.AnsiColor;
+import org.springframework.boot.ansi.AnsiOutput;
+import org.springframework.boot.ansi.AnsiStyle;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.util.StringUtils;
+
+import java.util.Map;
 
 @Configuration
 @Slf4j
@@ -29,6 +34,12 @@ public class AgentConfig {
 
     private static final SerializableStorage.Key<String> QUESTION =
             SerializableStorage.Key.of("question", String.class);
+
+    private static final Map<String, String> PROGRESS_MESSAGES = Map.of(
+            "classify/", "Analyzing your question...",
+            "billing/", "Consulting our billing specialist...",
+            "technical/", "Consulting our technical specialist..."
+    );
 
     @Bean
     SessionRepository sessionRepository() {
@@ -85,13 +96,15 @@ public class AgentConfig {
     @Bean
     Agent<String, String> customerSupportAgent(
             SessionService sessionService,
-            @Qualifier("classificationAgent") Agent<String, Classification> classificationAgent,
+            Agent<String, Classification> classificationAgent,
             @Qualifier("billingAgent") Agent<String, String> billingAgent,
             @Qualifier("technicalAgent") Agent<String, String> technicalAgent) {
-        Node<String, Classification> classification =
-                AgentNodes.subAgent("classification", classificationAgent);
+        Node<String, Classification> classify =
+                AgentNodes.subAgent("classify", classificationAgent);
         Node<String, String> billing = AgentNodes.subAgent("billing", billingAgent);
         Node<String, String> technical = AgentNodes.subAgent("technical", technicalAgent);
+
+
         Node<String, String> captureQuestion =
                 AgentNodes.builder("captureQuestion")
                         .inputType(String.class)
@@ -102,33 +115,32 @@ public class AgentConfig {
                         })
                         .build();
 
-        Node<Classification, String> billingQuestion = restoreQuestion("billingQuestion");
-        Node<Classification, String> technicalQuestion = restoreQuestion("technicalQuestion");
+        Node<Classification, String> restoreBilling = restoreQuestion("restoreBilling");
+        Node<Classification, String> restoreTechnical = restoreQuestion("restoreTechnical");
 
         Graph<String, String> graph =
                 Graph.builder()
                         .inputType(String.class)
                         .outputType(String.class)
-                        .build(graphBuilder ->
-                                graphBuilder
-                                        .edge(graphBuilder.start, captureQuestion)
-                                        .edge(captureQuestion, classification)
+                        .build(builder -> builder
+                                        .edge(builder.start, captureQuestion)
+                                        .edge(captureQuestion, classify)
                                         .conditionalEdge(
-                                                classification,
-                                                billingQuestion,
-                                                result ->
-                                                        result.category()
+                                                classify,
+                                                restoreBilling,
+                                                classification ->
+                                                        classification.category()
                                                                 == SupportCategory.BILLING)
                                         .conditionalEdge(
-                                                classification,
-                                                technicalQuestion,
-                                                result ->
-                                                        result.category()
+                                                classify,
+                                                restoreTechnical,
+                                                classification ->
+                                                        classification.category()
                                                                 == SupportCategory.TECHNICAL)
-                                        .edge(billingQuestion, billing)
-                                        .edge(technicalQuestion, technical)
-                                        .edge(billing, graphBuilder.end)
-                                        .edge(technical, graphBuilder.end));
+                                        .edge(restoreBilling, billing)
+                                        .edge(restoreTechnical, technical)
+                                        .edge(billing, builder.end)
+                                        .edge(technical, builder.end));
         return GraphAgent.builder(graph)
                 .name("customerSupport")
                 .description("Supports the customer's queries")
@@ -141,8 +153,14 @@ public class AgentConfig {
                         AgentListener.of(
                                 AgentLifecycleEvent.AgentStartedEvent.class,
                                 event -> {
-                                    if (StringUtils.hasText(event.path())) {
-                                        log.info("started agent path - [{}]", event.path());
+                                    var message = PROGRESS_MESSAGES.get(event.path()) ;
+                                    switch (message) {
+                                        case null -> IO.println("No progress message available.");
+                                        case String msg -> IO.println(AnsiOutput.toString(
+                                                AnsiColor.BRIGHT_BLACK,
+                                                AnsiStyle.ITALIC,
+                                                "  → " + msg,
+                                                AnsiStyle.NORMAL));
                                     }
                                 }))
                 .build();
